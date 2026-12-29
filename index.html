@@ -6923,7 +6923,13 @@ const SB_IMAGE_FIELDS = {
   settings: ['logo', 'stempel', 'ttdKepala'],
   verifications: ['verifierTtd']
 };
-const SB_INT_FIELDS = new Set(['semester', 'angkatan', 'masaBerlakuHari']);
+// semester hanya angka pada mahasiswa & absensi.
+// Pada periode ujian dan jadwal, semester adalah teks, misalnya "Ganjil".
+const SB_INT_FIELDS_BY_STORE = {
+  students: new Set(['semester', 'angkatan']),
+  attendance: new Set(['semester']),
+  settings: new Set(['masaBerlakuHari'])
+};
 const SB_DATE_FIELDS = new Set(['tglMulai', 'tglAkhir', 'tanggal']);
 const SB_TS_FIELDS = new Set(['createdAt', 'updatedAt', 'waktu', 'ts', 'semesterPromotedAt', 'revokedAt']);
 const SB_BOOL_FIELDS = new Set(['aktif', 'locked', 'autoNaikSemester', 'perluKonfirmasiLulus', 'isDummy', 'revoked', 'logoPdfAktif', 'ttdQrPerBagian', 'pengawasSeeded']);
@@ -6985,7 +6991,7 @@ function sbToRow(store, obj) {
     }
     if (col === 'extra') return;
     let v = value;
-    if (SB_INT_FIELDS.has(key)) {
+    if ((SB_INT_FIELDS_BY_STORE[store] || new Set()).has(key)) {
       v = (v === '' || v === null || v === undefined || isNaN(Number(v))) ? null : Number(v);
       if (key === 'masaBerlakuHari' && v === null) return;
     } else if (SB_DATE_FIELDS.has(key)) {
@@ -7260,15 +7266,50 @@ function sbEmailForUsername(username) {
   return local + '@' + sbConfig().authEmailDomain;
 }
 
+async function sbCreateAuthUserViaFunction(obj, password, email) {
+  // Jalur utama: Edge Function create-auth-user membuat akun dari server
+  // dengan email langsung terkonfirmasi, jadi tidak mengirim email dan
+  // tidak terkena email rate limit.
+  if (!_sb || !_sb.functions || typeof _sb.functions.invoke !== 'function') return null;
+  const { data, error } = await _sb.functions.invoke('create-auth-user', {
+    body: { username: obj.username, email, password }
+  });
+  if (!error && data && data.id) return data.id;
+  if (data && data.error) throw new Error(data.error);
+  if (error) {
+    const status = error.context && error.context.status;
+    let msg = '';
+    try {
+      const body = await error.context.clone().json();
+      msg = body.error || body.message || '';
+    } catch (e) {}
+    // 404 berarti Edge Function belum di-deploy: lanjut ke signUp biasa.
+    if (status && status !== 404) throw new Error(msg || error.message || 'Edge Function create-auth-user gagal.');
+    console.warn('Edge Function create-auth-user belum tersedia, memakai signUp biasa.', error);
+  }
+  return null;
+}
+
 async function sbCreateAuthUser(obj, password) {
+  await sbInit();
+  const email = sbEmailForUsername(obj.username);
+  const viaFunction = await sbCreateAuthUserViaFunction(obj, password, email);
+  if (viaFunction) return viaFunction;
+
   const c = sbConfig();
   const secondary = window.supabase.createClient(c.url, c.anonKey, {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    global: { fetch: sbFetchWithTimeout }
   });
-  const email = sbEmailForUsername(obj.username);
   const { data, error } = await secondary.auth.signUp({ email, password });
   if (!error && data && data.user && data.user.id) return data.user.id;
   const msg = String((error && error.message) || '');
+  if (/rate limit/i.test(msg)) {
+    throw new Error('Supabase membatasi pengiriman email konfirmasi (email rate limit exceeded). ' +
+      'Matikan konfirmasi email di Dashboard Supabase > Authentication > Sign In / Providers > Email > Confirm email, ' +
+      'atau deploy Edge Function create-auth-user agar akun dibuat tanpa email. ' +
+      'Setelah salah satu dilakukan, coba tambah akun lagi.');
+  }
   if (/already|registered|exists/i.test(msg)) {
     const signIn = await secondary.auth.signInWithPassword({ email, password });
     if (!signIn.error && signIn.data && signIn.data.user) {
@@ -7316,7 +7357,6 @@ async function sbDirectPut(store, obj) {
 
   const row = sbToRow(store, data);
   // Audit & riwayat cetak bersifat append-only, absensi publik hanya insert.
-  // Upsert membutuhkan policy UPDATE, jadi ketiganya memakai insert biasa.
   const appendOnly = ['audit', 'prints'].includes(store) ||
     (store === 'attendance' && !_sbSession);
   const { error } = appendOnly
@@ -7555,7 +7595,6 @@ async function login(username, password) {
   try {
     await logAudit('LOGIN', profile.nama + ' (' + profile.role + ') berhasil login', null, null);
   } catch (e) {
-    // Gagal mencatat audit tidak boleh membuat badge merah padahal login berhasil.
     console.warn('Audit login gagal dicatat', e);
     _sbLastError = null;
     sbUpdateBadge();
