@@ -433,8 +433,24 @@ a.landing-brand:hover strong{color:var(--blue);}
 <!-- QR Code vektor untuk PDF, tidak bergantung CDN -->
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <script src="https://unpkg.com/lucide@0.446.0/dist/umd/lucide.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 
 <script>
+/* ================================================================
+   KONFIGURASI SUPABASE
+   Isi dua nilai ini setelah menjalankan schema.sql,
+   policies.sql, dan triggers.sql di Supabase SQL Editor.
+   - url     : Project Settings > API > Project URL
+   - anonKey : Project Settings > API > anon public / publishable key
+   JANGAN pernah mengisi service_role key di file ini.
+   Jika kosong, aplikasi berjalan dalam mode lokal IndexedDB.
+   Koneksi juga bisa diatur per browser lewat badge di kiri bawah.
+   ================================================================ */
+const SUPABASE_CONFIG = {
+  url: 'https://fppfsxmhvcfxmdfippue.supabase.co',
+  anonKey: 'sb_publishable_35W1jqVCSf7gjgzK22CQZA_sJ1wlreV',
+  authEmailDomain: 'ceklis.local'
+};
 /* ================================================================
    0. GLOBAL UTILITIES
    ================================================================ */
@@ -547,22 +563,22 @@ function openDB() {
   });
 }
 function tx(store, mode = 'readonly') { return _db.transaction(store, mode).objectStore(store); }
-function dbGet(store, id) {
+function localDbGet(store, id) {
   return new Promise((res, rej) => { const r = tx(store).get(id); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 }
-function dbAll(store) {
+function localDbAll(store) {
   return new Promise((res, rej) => { const r = tx(store).getAll(); r.onsuccess = () => res(r.result || []); r.onerror = () => rej(r.error); });
 }
-function dbPut(store, obj) {
+function localDbPut(store, obj) {
   return new Promise((res, rej) => { const r = tx(store, 'readwrite').put(obj); r.onsuccess = () => res(obj); r.onerror = () => rej(r.error); });
 }
-function dbDelete(store, id) {
+function localDbDelete(store, id) {
   return new Promise((res, rej) => { const r = tx(store, 'readwrite').delete(id); r.onsuccess = () => res(); r.onerror = () => rej(r.error); });
 }
-function dbClear(store) {
+function localDbClear(store) {
   return new Promise((res, rej) => { const r = tx(store, 'readwrite').clear(); r.onsuccess = () => res(); r.onerror = () => rej(r.error); });
 }
-async function dbBulkPut(store, arr) {
+async function localDbBulkPut(store, arr) {
   if (!arr || !arr.length) return; // [FIX] transaksi kosong
   return new Promise((res, rej) => {
     const t = _db.transaction(store, 'readwrite');
@@ -603,7 +619,7 @@ const DEFAULT_CHECKLIST = [
 ];
 
 const DEFAULT_SETTINGS = {
-  namaInstitusi: 'Politeknik Kesehatan Digital ID',
+  namaInstitusi: 'Politeknik Kesehatan Nusantara',
   namaProdi: 'TK IB Keperawatan',
   alamat: 'Jl. Pendidikan No. 1, Semarang, Jawa Tengah',
   logo: '',
@@ -791,7 +807,7 @@ function readSession() {
 }
 function clearSession() { localStorage.removeItem(SESSION_KEY); }
 
-async function login(username, password) {
+async function localLogin(username, password) {
   const users = await dbAll('users');
   const u = users.find(x => (x.username || '').toLowerCase() === String(username).toLowerCase().trim());
   if (!u) return { ok: false, msg: 'Username tidak ditemukan.' };
@@ -803,7 +819,7 @@ async function login(username, password) {
   await logAudit('LOGIN', `${u.nama} (${u.role}) berhasil login`, null, null);
   return { ok: true, user: u };
 }
-async function restoreSession() {
+async function localRestoreSession() {
   const s = readSession();
   if (!s) return false;
   const u = await dbGet('users', s.userId);
@@ -811,7 +827,7 @@ async function restoreSession() {
   clearSession();
   return false;
 }
-function logout() {
+function localLogout() {
   clearSession();
   App.user = null;
   location.hash = '#/';
@@ -839,7 +855,7 @@ async function logAudit(action, detail, before = null, after = null) {
 /* ================================================================
    5. SEEDING
    ================================================================ */
-async function seedIfEmpty() {
+async function localSeedIfEmpty() {
   const users = await dbAll('users');
   if (users.length === 0) {
     const mkUser = async (username, pw, nama, role, jabatan, bagianIds = [], extra = {}) => {
@@ -928,6 +944,7 @@ async function getSettings() {
   return s ? { ...DEFAULT_SETTINGS, ...s } : { ...DEFAULT_SETTINGS };
 }
 async function saveSettings(patch) {
+  if (patch && Object.prototype.hasOwnProperty.call(patch, 'jadwalUjian')) window.__sbJadwalChanged = true;
   const cur = await getSettings();
   const next = { ...cur, ...patch, id: 'main' };
   await dbPut('settings', next);
@@ -986,7 +1003,7 @@ function paginationHTML(key, pg, label = 'data') {
   </div>`;
 }
 
-async function getOrCreateToken(studentId, periodId) {
+async function localGetOrCreateToken(studentId, periodId) {
   let tk = App.tokens.find(t => t.studentId === studentId && t.periodId === periodId && !t.revoked);
   if (!tk) {
     tk = {
@@ -2933,6 +2950,7 @@ async function saveUser() {
 
   showLoading('Menyimpan akun...');
   try {
+    window.__sbPendingPassword = password;
     await dbPut('users', data);
     window.__userTtd = null; window.__clearUserTtd = false; window.__userTtdPromise = null;
     await reloadAll();
@@ -3265,7 +3283,7 @@ async function backupJSON() {
   } catch (e) { hideLoading(); toast('Gagal backup: ' + e.message, 'error'); }
 }
 
-async function restoreJSON(file) {
+async function localRestoreJSON(file) {
   showLoading('Memulihkan data...');
   try {
     const text = await file.text();
@@ -4029,7 +4047,10 @@ async function scanFromFile() {
    26. RESULT PAGE (from QR)
    ================================================================ */
 async function renderResultPage(token) {
-  const tk = App.tokens.find(t => t.id === token);
+  let tk = App.tokens.find(t => t.id === token);
+  if (!tk && typeof sbLoadToken === 'function') {
+    try { tk = await sbLoadToken(token); } catch (e) { console.warn(e); }
+  }
   const app = document.getElementById('app');
 
   if (!tk) {
@@ -4944,7 +4965,7 @@ function findImageContentBounds(canvas) {
 function imgToPngDataUrl(src, maxDim = 800, trim = false) {
   return new Promise(resolve => {
     if (!src) return resolve('');
-    const img = new Image();
+    const img = new Image(); img.crossOrigin = 'anonymous';
     img.onload = () => {
       try {
         const w = img.naturalWidth || 1, h = img.naturalHeight || 1;
@@ -4975,7 +4996,7 @@ function imgToPdfImage(src, maxDim = 220, quality = 0.72, trim = false) {
     return m ? { data: src, format: m[1].toLowerCase() === 'png' ? 'PNG' : 'JPEG', width: 4, height: 3 } : null;
   };
   const promise = new Promise(resolve => {
-    const img = new Image();
+    const img = new Image(); img.crossOrigin = 'anonymous';
     img.onload = () => {
       try {
         const w = img.naturalWidth || 1, h = img.naturalHeight || 1;
@@ -6385,7 +6406,7 @@ async function resetCardTemplate() {
 function loadImagePromise(src) {
   return new Promise(resolve => {
     if (!src) return resolve(null);
-    const img = new Image();
+    const img = new Image(); img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
     img.onerror = () => resolve(null);
     img.src = src;
@@ -6810,6 +6831,914 @@ document.addEventListener('keydown', e => {
 });
 
 window.addEventListener('hashchange', router);
+
+/* ================================================================
+   32. SUPABASE LAYER
+   ----------------------------------------------------------------
+   UI dan fitur lama tidak diubah. Lapisan ini menggantikan
+   implementasi dbGet/dbAll/dbPut/dbDelete/dbClear/dbBulkPut,
+   login/restoreSession/logout, seed, token, dan restore JSON.
+
+   - Config kosong  : mode lokal IndexedDB lama (demo/offline).
+   - Config terisi  : Supabase menjadi sumber data utama.
+   - IndexedDB lama TIDAK ditimpa cache cloud, supaya data lama
+     tetap bisa dimigrasi lewat tombol "Migrasi Data Lokal".
+   ================================================================ */
+
+const SB_LOCAL_CONFIG_KEY = 'ceklis_supabase_config_v1';
+const SB_QUEUE_KEY = 'ceklis_supabase_queue_v1';
+
+function sbConfig() {
+  const inline = (typeof SUPABASE_CONFIG !== 'undefined' && SUPABASE_CONFIG) || {};
+  let local = {};
+  try { local = JSON.parse(localStorage.getItem(SB_LOCAL_CONFIG_KEY) || '{}') || {}; } catch (e) {}
+  return {
+    url: String(local.url || inline.url || '').trim().replace(/\/+$/, ''),
+    anonKey: String(local.anonKey || inline.anonKey || '').trim(),
+    authEmailDomain: String(local.authEmailDomain || inline.authEmailDomain || 'ceklis.local').trim()
+  };
+}
+function sbEnabled() {
+  const c = sbConfig();
+  return !!(c.url && c.anonKey && window.supabase && window.supabase.createClient);
+}
+
+let _sb = null;
+let _sbInitPromise = null;
+let _sbSession = null;
+let _sbChannel = null;
+let _sbLastError = null;
+let _sbRealtimeTimer = null;
+
+const SB_TABLES = {
+  students: 'students', periods: 'exam_periods', users: 'profiles',
+  verifications: 'verifications', audit: 'audit_logs', settings: 'app_settings',
+  tokens: 'document_tokens', prints: 'print_logs', attendance: 'attendance',
+  schedules: 'exam_schedules'
+};
+const SB_PUBLIC_VIEWS = {
+  students: 'public_students', users: 'public_profiles',
+  verifications: 'public_verifications', attendance: 'public_attendance'
+};
+const SB_FIELDS = {
+  students: { jenisKelamin:'jenis_kelamin', tahunAkademik:'tahun_akademik', waliTingkat:'wali_tingkat', pembimbingUkm:'pembimbing_ukm', perluKonfirmasiLulus:'perlu_konfirmasi_lulus', lastPromotedPeriodId:'last_promoted_period_id', isDummy:'is_dummy', dummyBatch:'dummy_batch', createdAt:'created_at', updatedAt:'updated_at' },
+  periods: { tahunAkademik:'tahun_akademik', tglMulai:'tgl_mulai', tglAkhir:'tgl_akhir', semesterIkut:'semester_ikut', autoNaikSemester:'auto_naik_semester', semesterPromotedAt:'semester_promoted_at', semesterPromotionSummary:'semester_promotion_summary', createdAt:'created_at', updatedAt:'updated_at' },
+  users: { bagianIds:'bagian_ids', namaUkm:'nama_ukm', createdAt:'created_at', updatedAt:'updated_at' },
+  verifications: { studentId:'student_id', periodId:'period_id', bagianId:'bagian_id', verifyId:'verify_id', verifierId:'verifier_id', verifierNama:'verifier_nama', verifierJabatan:'verifier_jabatan', verifierNik:'verifier_nik', verifierRole:'verifier_role', verifierUkm:'verifier_ukm', studentUkm:'student_ukm', pembimbingUkm:'pembimbing_ukm', verifierTtd:'verifier_ttd', revokeReason:'revoke_reason', revokedBy:'revoked_by', revokedAt:'revoked_at', createdAt:'created_at', updatedAt:'updated_at' },
+  audit: { userId:'user_id', userName:'user_name', before:'before_text', after:'after_text', createdAt:'created_at', updatedAt:'updated_at' },
+  settings: { namaInstitusi:'nama_institusi', namaProdi:'nama_prodi', logoPdfAktif:'logo_pdf_aktif', logoPdfPosisi:'logo_pdf_posisi', judulDokumen:'judul_dokumen', subJudul:'sub_judul', kepalaBaasik:'kepala_baasik', jabatanBaasik:'jabatan_baasik', nikKepala:'nik_kepala', formatNoDok:'format_no_dok', masaBerlakuHari:'masa_berlaku_hari', ttdKepala:'ttd_kepala', ttdMode:'ttd_mode', ttdKodeTipe:'ttd_kode_tipe', ttdQrIsi:'ttd_qr_isi', ttdBarcodeIsi:'ttd_barcode_isi', ttdQrPerBagian:'ttd_qr_per_bagian', kartuTemplates:'kartu_templates', pengawasSeeded:'pengawas_seeded', createdAt:'created_at', updatedAt:'updated_at' },
+  tokens: { studentId:'student_id', periodId:'period_id', createdAt:'created_at', updatedAt:'updated_at' },
+  prints: { studentId:'student_id', studentNama:'student_nama', studentNim:'student_nim', periodId:'period_id', fileName:'file_name', byId:'by_id', byName:'by_name', createdAt:'created_at', updatedAt:'updated_at' },
+  attendance: { studentId:'student_id', scheduleId:'schedule_id', pengawasId:'pengawas_id', pengawasNama:'pengawas_nama', isDummy:'is_dummy', dummyBatch:'dummy_batch', createdAt:'created_at', updatedAt:'updated_at' },
+  schedules: { pengawasId:'pengawas_id', pengawasNama:'pengawas_nama', isDummy:'is_dummy', dummyBatch:'dummy_batch', createdAt:'created_at', updatedAt:'updated_at' }
+};
+const SB_COLUMNS = {
+  students: 'id nim nama jenis_kelamin prodi jenjang semester angkatan tahun_akademik kelas wa email wali_tingkat ukm pembimbing_ukm foto status perlu_konfirmasi_lulus last_promoted_period_id is_dummy dummy_batch extra created_at updated_at'.split(' '),
+  periods: 'id nama semester tahun_akademik tgl_mulai tgl_akhir prodi semester_ikut aktif locked auto_naik_semester semester_promoted_at semester_promotion_summary extra created_at updated_at'.split(' '),
+  users: 'id username nama nik role jabatan bagian_ids prodi tingkat kelas nama_ukm ttd foto aktif extra created_at updated_at'.split(' '),
+  verifications: 'id student_id period_id bagian_id status verify_id verifier_id verifier_nama verifier_jabatan verifier_nik verifier_role verifier_ukm student_ukm pembimbing_ukm verifier_ttd waktu revoked revoke_reason revoked_by revoked_at extra created_at updated_at'.split(' '),
+  audit: 'id ts user_id user_name role action detail before_text after_text extra created_at updated_at'.split(' '),
+  settings: 'id nama_institusi nama_prodi alamat logo judul_dokumen sub_judul kepala_baasik jabatan_baasik nik_kepala kota format_no_dok masa_berlaku_hari stempel ttd_kepala logo_pdf_aktif logo_pdf_posisi ttd_mode ttd_kode_tipe ttd_qr_isi ttd_barcode_isi ttd_qr_per_bagian kartu_templates catatan pengawas_seeded extra created_at updated_at'.split(' '),
+  tokens: 'id student_id period_id revoked extra created_at updated_at'.split(' '),
+  prints: 'id ts student_id student_nama student_nim period_id file_name by_id by_name extra created_at updated_at'.split(' '),
+  attendance: 'id student_id nim nama prodi kelas semester schedule_id kegiatan tanggal waktu method pengawas_id pengawas_nama is_dummy dummy_batch extra created_at updated_at'.split(' '),
+  schedules: 'id tanggal kegiatan jam ruang prodi kelas semester pengawas_id pengawas_nama keterangan is_dummy dummy_batch extra created_at updated_at'.split(' ')
+};
+const SB_OMIT = {
+  periods: ['checklist'],
+  users: ['salt', 'passwordHash'],
+  settings: ['jadwalUjian']
+};
+const SB_IMAGE_FIELDS = {
+  students: ['foto'], users: ['ttd', 'foto'],
+  settings: ['logo', 'stempel', 'ttdKepala'],
+  verifications: ['verifierTtd']
+};
+const SB_INT_FIELDS = new Set(['semester', 'angkatan', 'masaBerlakuHari']);
+const SB_DATE_FIELDS = new Set(['tglMulai', 'tglAkhir', 'tanggal']);
+const SB_TS_FIELDS = new Set(['createdAt', 'updatedAt', 'waktu', 'ts', 'semesterPromotedAt', 'revokedAt']);
+const SB_BOOL_FIELDS = new Set(['aktif', 'locked', 'autoNaikSemester', 'perluKonfirmasiLulus', 'isDummy', 'revoked', 'logoPdfAktif', 'ttdQrPerBagian', 'pengawasSeeded']);
+const SB_NULLABLE = new Set(['semester', 'angkatan', 'semesterPromotionSummary', 'before', 'after']);
+
+function sbReverseFields(store) {
+  const out = {};
+  Object.entries(SB_FIELDS[store] || {}).forEach(([camel, snake]) => { out[snake] = camel; });
+  return out;
+}
+function sbImageFromDb(value) {
+  if (typeof value === 'string' && value.startsWith('storage:')) {
+    return sbConfig().url + '/storage/v1/object/public/ceklis-assets/' + value.slice('storage:'.length);
+  }
+  return value || '';
+}
+function sbFromRow(store, row) {
+  if (!row) return row;
+  const reverse = sbReverseFields(store);
+  const obj = Object.assign({}, row.extra || {});
+  (SB_COLUMNS[store] || []).forEach(col => {
+    if (col === 'extra' || !(col in row)) return;
+    const key = reverse[col] || col;
+    let value = row[col];
+    if (value === null || value === undefined) {
+      value = SB_NULLABLE.has(key) ? null : (SB_BOOL_FIELDS.has(key) ? false : '');
+    }
+    obj[key] = value;
+  });
+  (SB_IMAGE_FIELDS[store] || []).forEach(f => { obj[f] = sbImageFromDb(obj[f]); });
+  if (store === 'users') {
+    obj.username = obj.username || '';
+    obj.nik = obj.nik || '';
+    obj.foto = obj.foto || '';
+    obj.bagianIds = Array.isArray(obj.bagianIds) ? obj.bagianIds : [];
+    obj.salt = '';
+    obj.passwordHash = '';
+  }
+  if (store === 'students') { obj.wa = obj.wa || ''; obj.email = obj.email || ''; }
+  if (store === 'settings') {
+    obj.kartuTemplates = obj.kartuTemplates || {};
+    obj.catatan = Array.isArray(obj.catatan) ? obj.catatan : [];
+  }
+  if (store === 'periods') obj.checklist = [];
+  return obj;
+}
+function sbToRow(store, obj) {
+  const fields = SB_FIELDS[store] || {};
+  const columns = new Set(SB_COLUMNS[store] || []);
+  const omit = new Set(SB_OMIT[store] || []);
+  const row = {};
+  const extra = {};
+  Object.entries(obj || {}).forEach(([key, value]) => {
+    if (omit.has(key) || value === undefined || typeof value === 'function') return;
+    const col = fields[key] || key;
+    if (!columns.has(col)) {
+      if (key !== 'extra') extra[key] = value;
+      return;
+    }
+    if (col === 'extra') return;
+    let v = value;
+    if (SB_INT_FIELDS.has(key)) {
+      v = (v === '' || v === null || v === undefined || isNaN(Number(v))) ? null : Number(v);
+      if (key === 'masaBerlakuHari' && v === null) return;
+    } else if (SB_DATE_FIELDS.has(key)) {
+      v = v ? String(v).slice(0, 10) : null;
+    } else if (SB_TS_FIELDS.has(key)) {
+      if (!v) {
+        if (key === 'semesterPromotedAt' || key === 'revokedAt') v = null;
+        else return;
+      }
+    } else if (SB_BOOL_FIELDS.has(key)) {
+      v = !!v;
+    } else if (key === 'scheduleId' && !v) {
+      v = null;
+    }
+    row[col] = v;
+  });
+  const oldExtra = (obj && obj.extra && typeof obj.extra === 'object') ? obj.extra : {};
+  row.extra = Object.assign({}, oldExtra, extra);
+  return row;
+}
+
+async function sbPrepareImages(store, obj) {
+  const fields = SB_IMAGE_FIELDS[store] || [];
+  if (!fields.length) return obj;
+  const clone = Object.assign({}, obj);
+  for (const field of fields) {
+    const value = clone[field];
+    if (!value || typeof value !== 'string') continue;
+    if (value.startsWith('storage:')) continue;
+    const marker = '/storage/v1/object/public/ceklis-assets/';
+    const at = value.indexOf(marker);
+    if (at >= 0) {
+      clone[field] = 'storage:' + decodeURIComponent(value.slice(at + marker.length).split('?')[0]);
+      continue;
+    }
+    const m = value.match(/^data:image\/(png|jpe?g|webp|svg\+xml);base64,(.+)$/i);
+    if (!m) continue;
+    const ext = m[1].toLowerCase().startsWith('jp') ? 'jpg' : (m[1].toLowerCase() === 'svg+xml' ? 'svg' : m[1].toLowerCase());
+    const mime = ext === 'jpg' ? 'image/jpeg' : (ext === 'svg' ? 'image/svg+xml' : 'image/' + ext);
+    const bytes = atob(m[2]);
+    const arr = new Uint8Array(bytes.length);
+    for (let i = 0; i < bytes.length; i++) arr[i] = bytes.charCodeAt(i);
+    const folder = store === 'users' ? 'profiles/' + clone.id : store + '/' + (clone.id || 'main');
+    const path = folder + '/' + field + '-' + uid() + '.' + ext;
+    const { error } = await _sb.storage.from('ceklis-assets')
+      .upload(path, new Blob([arr], { type: mime }), { contentType: mime, upsert: false });
+    if (error) throw new Error('Upload gambar ke Supabase Storage gagal: ' + error.message);
+    clone[field] = 'storage:' + path;
+  }
+  return clone;
+}
+
+function sbQueue() {
+  try { return JSON.parse(localStorage.getItem(SB_QUEUE_KEY) || '[]') || []; } catch (e) { return []; }
+}
+function sbSaveQueue(q) {
+  try { localStorage.setItem(SB_QUEUE_KEY, JSON.stringify(q)); } catch (e) {}
+  sbUpdateBadge();
+}
+function sbEnqueue(item) {
+  const q = sbQueue();
+  q.push(Object.assign({ ts: new Date().toISOString() }, item));
+  sbSaveQueue(q);
+}
+function sbIsNetworkError(e) {
+  const msg = String((e && e.message) || e || '').toLowerCase();
+  return !navigator.onLine || msg.includes('failed to fetch') || msg.includes('network');
+}
+function sbFriendlyError(e) {
+  const msg = String((e && e.message) || e || 'Terjadi kesalahan.');
+  if (e && e.code === '23505') {
+    if (msg.includes('attendance_student_schedule')) return new Error('Mahasiswa tersebut sudah absen pada jadwal ini.');
+    if (msg.includes('students_nim')) return new Error('NIM tersebut sudah terdaftar.');
+    if (msg.includes('profiles_username')) return new Error('Username tersebut sudah dipakai.');
+    if (msg.includes('verifications_active')) return new Error('Bagian tersebut sudah diverifikasi.');
+    if (msg.includes('exam_periods_one_active')) return new Error('Masih ada periode aktif lain. Nonaktifkan periode lama terlebih dahulu.');
+    return new Error('Data duplikat: ' + msg);
+  }
+  if (e && e.code === '42501') return new Error('Akses ditolak oleh kebijakan database (RLS). Role akun ini tidak berhak melakukan tindakan tersebut.');
+  if (e && e.code === '23503') return new Error('Data terkait tidak ditemukan di database. Muat ulang halaman lalu coba lagi.');
+  return e instanceof Error ? e : new Error(msg);
+}
+
+function sbUpdateBadge() {
+  const el = document.getElementById('sbSyncBadge');
+  if (!el) return;
+  const q = sbQueue().length;
+  let text, bg;
+  if (!sbEnabled()) { text = 'Mode Lokal (IndexedDB)'; bg = '#475569'; }
+  else if (!navigator.onLine) { text = 'Supabase Offline' + (q ? ' • ' + q + ' antre' : ''); bg = '#b45309'; }
+  else if (_sbLastError) { text = 'Supabase Bermasalah'; bg = '#b91c1c'; }
+  else { text = 'Supabase Tersinkron' + (q ? ' • ' + q + ' antre' : ''); bg = '#0d9488'; }
+  el.textContent = text;
+  el.style.background = bg;
+  el.title = _sbLastError ? String(_sbLastError.message || _sbLastError) : 'Klik untuk mengatur koneksi Supabase';
+  const mig = document.getElementById('sbMigrateBtn');
+  if (mig) {
+    const canMigrate = sbEnabled() && App.user && ['superadmin', 'baasik'].includes(App.user.role);
+    mig.style.display = canMigrate ? '' : 'none';
+  }
+}
+function sbInstallBadge() {
+  if (document.getElementById('sbSyncWrap')) return;
+  const wrap = document.createElement('div');
+  wrap.id = 'sbSyncWrap';
+  wrap.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:9999;display:flex;gap:6px;align-items:center;font-family:inherit';
+  wrap.innerHTML =
+    '<button id="sbSyncBadge" type="button" style="border:0;color:#fff;font-size:11px;font-weight:700;padding:6px 10px;border-radius:999px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25)"></button>' +
+    '<button id="sbMigrateBtn" type="button" style="display:none;border:0;background:#0b1f3a;color:#fff;font-size:11px;font-weight:700;padding:6px 10px;border-radius:999px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25)">Migrasi Data Lokal</button>';
+  document.body.appendChild(wrap);
+  document.getElementById('sbSyncBadge').addEventListener('click', sbConfigure);
+  document.getElementById('sbMigrateBtn').addEventListener('click', sbMigrateLocalData);
+  sbUpdateBadge();
+}
+function sbConfigure() {
+  const cur = sbConfig();
+  const url = prompt('Supabase URL (contoh: https://xxxx.supabase.co)\nKosongkan untuk kembali ke mode lokal.', cur.url || '');
+  if (url === null) return;
+  if (!url.trim()) {
+    localStorage.removeItem(SB_LOCAL_CONFIG_KEY);
+    location.reload();
+    return;
+  }
+  const key = prompt('Supabase anon / publishable key\nJANGAN masukkan service_role key.', cur.anonKey || '');
+  if (key === null) return;
+  const cleanUrl = url.trim().replace(/\/+$/, '');
+  const cleanKey = key.trim();
+  if (!/^https:\/\//i.test(cleanUrl) || !cleanKey) {
+    alert('URL harus diawali https:// dan key tidak boleh kosong.');
+    return;
+  }
+  const parts = cleanKey.split('.');
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+      if (payload.role === 'service_role') {
+        alert('Itu service_role key. Key tersebut tidak boleh dipakai di browser. Gunakan anon / publishable key.');
+        return;
+      }
+    } catch (e) {}
+  }
+  localStorage.setItem(SB_LOCAL_CONFIG_KEY, JSON.stringify({
+    url: cleanUrl, anonKey: cleanKey, authEmailDomain: cur.authEmailDomain || 'ceklis.local'
+  }));
+  location.reload();
+}
+
+async function sbInit() {
+  if (!sbEnabled()) return null;
+  if (_sb) return _sb;
+  if (_sbInitPromise) return _sbInitPromise;
+  _sbInitPromise = (async () => {
+    const c = sbConfig();
+    _sb = window.supabase.createClient(c.url, c.anonKey, {
+      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+    });
+    const { data } = await _sb.auth.getSession();
+    _sbSession = data ? data.session : null;
+    _sb.auth.onAuthStateChange((event, session) => {
+      _sbSession = session;
+      if (event === 'SIGNED_OUT') App.user = null;
+      sbUpdateBadge();
+    });
+    window.addEventListener('online', () => { sbUpdateBadge(); sbFlushQueue(); });
+    window.addEventListener('offline', sbUpdateBadge);
+    sbUpdateBadge();
+    if (sbQueue().length && navigator.onLine) sbFlushQueue();
+    return _sb;
+  })();
+  return _sbInitPromise;
+}
+
+async function sbFetchAll(table) {
+  const rows = [];
+  let from = 0;
+  while (true) {
+    const { data, error } = await _sb.from(table).select('*').range(from, from + 999);
+    if (error) throw sbFriendlyError(error);
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) break;
+    from += 1000;
+  }
+  return rows;
+}
+async function sbFetchOne(table, id) {
+  const { data, error } = await _sb.from(table).select('*').eq('id', id).maybeSingle();
+  if (error) throw sbFriendlyError(error);
+  return data || undefined;
+}
+function sbTableForRead(store) {
+  if (!_sbSession && SB_PUBLIC_VIEWS[store]) return SB_PUBLIC_VIEWS[store];
+  return SB_TABLES[store];
+}
+
+async function dbAll(store) {
+  if (!sbEnabled()) return localDbAll(store);
+  await sbInit();
+  try {
+    let result;
+    if (store === 'periods') {
+      const [periodRows, itemRows] = await Promise.all([
+        sbFetchAll('exam_periods'), sbFetchAll('checklist_items')
+      ]);
+      const byPeriod = {};
+      itemRows.sort((a, b) => (a.urutan || 0) - (b.urutan || 0)).forEach(r => {
+        (byPeriod[r.period_id] = byPeriod[r.period_id] || []).push({
+          id: r.bagian_id, nama: r.nama, pj: r.pj || '', jabatan: r.jabatan || ''
+        });
+      });
+      result = periodRows.map(r => {
+        const obj = sbFromRow('periods', r);
+        obj.checklist = byPeriod[r.id] || [];
+        return obj;
+      });
+    } else if (store === 'settings') {
+      const [settingRows, scheduleRows] = await Promise.all([
+        sbFetchAll('app_settings'), sbFetchAll('exam_schedules')
+      ]);
+      result = settingRows.map(r => {
+        const obj = sbFromRow('settings', r);
+        obj.jadwalUjian = scheduleRows.map(s => sbFromRow('schedules', s));
+        return obj;
+      });
+    } else if (!_sbSession && ['audit', 'prints', 'tokens'].includes(store)) {
+      result = [];
+    } else {
+      const rows = await sbFetchAll(sbTableForRead(store));
+      result = rows.map(r => sbFromRow(store, r));
+    }
+    _sbLastError = null;
+    sbUpdateBadge();
+    return result;
+  } catch (e) {
+    _sbLastError = e;
+    sbUpdateBadge();
+    throw e;
+  }
+}
+
+async function dbGet(store, id) {
+  if (!sbEnabled()) return localDbGet(store, id);
+  await sbInit();
+  if (store === 'periods') {
+    const all = await dbAll('periods');
+    return all.find(p => p.id === id);
+  }
+  if (store === 'settings') {
+    const all = await dbAll('settings');
+    return all.find(s => s.id === id) || all[0];
+  }
+  if (!_sbSession && ['audit', 'prints', 'tokens'].includes(store)) return undefined;
+  const row = await sbFetchOne(sbTableForRead(store), id);
+  return row ? sbFromRow(store, row) : undefined;
+}
+
+function sbEmailForUsername(username) {
+  const raw = String(username || '').trim().toLowerCase();
+  if (raw.includes('@')) return raw;
+  const local = raw.replace(/[^a-z0-9._%+-]/g, '-');
+  return local + '@' + sbConfig().authEmailDomain;
+}
+
+async function sbCreateAuthUser(obj, password) {
+  const c = sbConfig();
+  const secondary = window.supabase.createClient(c.url, c.anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
+  });
+  const email = sbEmailForUsername(obj.username);
+  const { data, error } = await secondary.auth.signUp({ email, password });
+  if (!error && data && data.user && data.user.id) return data.user.id;
+  const msg = String((error && error.message) || '');
+  if (/already|registered|exists/i.test(msg)) {
+    const signIn = await secondary.auth.signInWithPassword({ email, password });
+    if (!signIn.error && signIn.data && signIn.data.user) {
+      await secondary.auth.signOut();
+      return signIn.data.user.id;
+    }
+    throw new Error('Username tersebut sudah terdaftar di Supabase Auth, tetapi passwordnya berbeda. Hapus/reset akun tersebut di Dashboard Supabase > Authentication > Users, lalu coba lagi.');
+  }
+  throw new Error('Gagal membuat akun Supabase Auth: ' + (msg || 'respons tidak dikenal') +
+    '. Pastikan sign up email aktif dan konfirmasi email dimatikan untuk domain internal ini.');
+}
+
+async function sbDirectPut(store, obj) {
+  await sbInit();
+  let data = Object.assign({}, obj);
+
+  if (store === 'users') {
+    const pendingPassword = window.__sbPendingPassword || '';
+    window.__sbPendingPassword = '';
+    const isExistingProfile = (App.users || []).some(u => u.id === data.id && u.username);
+    if (!isExistingProfile) {
+      if (!pendingPassword) {
+        throw new Error('Akun baru di mode Supabase wajib memakai password agar akun Auth dapat dibuat.');
+      }
+      data.id = await sbCreateAuthUser(data, pendingPassword);
+      obj.id = data.id;
+    } else if (pendingPassword) {
+      if (_sbSession && _sbSession.user && _sbSession.user.id === data.id) {
+        const { error } = await _sb.auth.updateUser({ password: pendingPassword });
+        if (error) throw sbFriendlyError(error);
+      } else {
+        setTimeout(() => toast('Profil tersimpan. Password akun lain tidak diubah dari browser; reset lewat Dashboard Supabase > Authentication > Users.', 'warn', 7000), 300);
+      }
+    }
+    window.__sbPendingPassword = '';
+  }
+
+  data = await sbPrepareImages(store, data);
+
+  if (store === 'periods' && data.aktif) {
+    const { error } = await _sb.from('exam_periods')
+      .update({ aktif: false }).neq('id', data.id).eq('aktif', true);
+    if (error) throw sbFriendlyError(error);
+  }
+
+  const row = sbToRow(store, data);
+  const { error } = await _sb.from(SB_TABLES[store]).upsert(row, { onConflict: 'id' });
+  if (error) throw sbFriendlyError(error);
+
+  if (store === 'periods') {
+    const del = await _sb.from('checklist_items').delete().eq('period_id', data.id);
+    if (del.error) throw sbFriendlyError(del.error);
+    const items = (data.checklist || []).map((b, i) => ({
+      period_id: data.id, bagian_id: b.id, nama: b.nama || '',
+      pj: b.pj || '', jabatan: b.jabatan || '', urutan: i
+    }));
+    if (items.length) {
+      const ins = await _sb.from('checklist_items').insert(items);
+      if (ins.error) throw sbFriendlyError(ins.error);
+    }
+  }
+
+  if (store === 'settings' && (window.__sbJadwalChanged || data.__syncJadwal)) {
+    window.__sbJadwalChanged = false;
+    const jadwal = Array.isArray(data.jadwalUjian) ? data.jadwalUjian : [];
+    if (jadwal.length) {
+      const rows = jadwal.map(j => sbToRow('schedules', j));
+      const up = await _sb.from('exam_schedules').upsert(rows, { onConflict: 'id' });
+      if (up.error) throw sbFriendlyError(up.error);
+    }
+    const existing = await sbFetchAll('exam_schedules');
+    const keep = new Set(jadwal.map(j => j.id));
+    const removeIds = existing.map(r => r.id).filter(id => !keep.has(id));
+    if (removeIds.length) {
+      const del = await _sb.from('exam_schedules').delete().in('id', removeIds);
+      if (del.error) throw sbFriendlyError(del.error);
+    }
+  }
+  _sbLastError = null;
+  sbUpdateBadge();
+  return obj;
+}
+
+async function dbPut(store, obj) {
+  if (!sbEnabled()) return localDbPut(store, obj);
+  try {
+    return await sbDirectPut(store, obj);
+  } catch (e) {
+    if (sbIsNetworkError(e) && store !== 'users') {
+      sbEnqueue({ op: 'put', store, obj });
+      _sbLastError = new Error('Offline. Perubahan masuk antrean dan belum tersinkron.');
+      sbUpdateBadge();
+      throw _sbLastError;
+    }
+    _sbLastError = e;
+    sbUpdateBadge();
+    throw e;
+  }
+}
+
+async function sbDirectBulkPut(store, arr) {
+  await sbInit();
+  if (!arr || !arr.length) return;
+  if (['periods', 'settings', 'users'].includes(store)) {
+    for (const item of arr) await sbDirectPut(store, item);
+    return;
+  }
+  const rows = [];
+  for (const item of arr) {
+    rows.push(sbToRow(store, await sbPrepareImages(store, item)));
+  }
+  for (let i = 0; i < rows.length; i += 200) {
+    const { error } = await _sb.from(SB_TABLES[store])
+      .upsert(rows.slice(i, i + 200), { onConflict: 'id' });
+    if (error) throw sbFriendlyError(error);
+  }
+  _sbLastError = null;
+  sbUpdateBadge();
+}
+async function dbBulkPut(store, arr) {
+  if (!sbEnabled()) return localDbBulkPut(store, arr);
+  try {
+    return await sbDirectBulkPut(store, arr);
+  } catch (e) {
+    if (sbIsNetworkError(e) && store !== 'users') {
+      sbEnqueue({ op: 'bulk', store, arr });
+      _sbLastError = new Error('Offline. Perubahan masuk antrean dan belum tersinkron.');
+      sbUpdateBadge();
+      throw _sbLastError;
+    }
+    _sbLastError = e;
+    sbUpdateBadge();
+    throw e;
+  }
+}
+
+async function sbDirectDelete(store, id) {
+  await sbInit();
+  const { error } = await _sb.from(SB_TABLES[store]).delete().eq('id', id);
+  if (error) throw sbFriendlyError(error);
+  _sbLastError = null;
+  sbUpdateBadge();
+}
+async function dbDelete(store, id) {
+  if (!sbEnabled()) return localDbDelete(store, id);
+  try {
+    return await sbDirectDelete(store, id);
+  } catch (e) {
+    if (sbIsNetworkError(e)) {
+      sbEnqueue({ op: 'delete', store, id });
+      _sbLastError = new Error('Offline. Penghapusan masuk antrean dan belum tersinkron.');
+      sbUpdateBadge();
+      throw _sbLastError;
+    }
+    _sbLastError = e;
+    sbUpdateBadge();
+    throw e;
+  }
+}
+
+async function dbClear(store) {
+  if (!sbEnabled()) return localDbClear(store);
+  throw new Error('Pengosongan tabel dinonaktifkan di mode Supabase untuk mencegah kehilangan data. Restore JSON akan menggabungkan data (upsert), bukan menghapus seluruh database.');
+}
+
+async function sbFlushQueue() {
+  if (!sbEnabled() || !navigator.onLine) return;
+  const q = sbQueue();
+  if (!q.length) return;
+  const remaining = [];
+  for (const item of q) {
+    try {
+      if (item.op === 'put') await sbDirectPut(item.store, item.obj);
+      else if (item.op === 'bulk') await sbDirectBulkPut(item.store, item.arr);
+      else if (item.op === 'delete') await sbDirectDelete(item.store, item.id);
+    } catch (e) {
+      remaining.push(item);
+    }
+  }
+  sbSaveQueue(remaining);
+  if (!remaining.length) {
+    _sbLastError = null;
+    sbUpdateBadge();
+    try { await reloadAll(); router(); } catch (e) {}
+    toast('Antrean offline berhasil tersinkron ke Supabase.', 'success');
+  }
+}
+
+async function sbFetchProfile(userId) {
+  const row = await sbFetchOne('profiles', userId);
+  return row ? sbFromRow('users', row) : null;
+}
+async function sbEnsureSeed() {
+  if (!App.user || !['superadmin', 'baasik'].includes(App.user.role)) return;
+  const periods = await dbAll('periods');
+  if (!periods.length) {
+    const now = new Date();
+    await dbPut('periods', {
+      id: uid(),
+      nama: 'Ujian Akhir Semester Ganjil 2026/2027',
+      semester: 'Ganjil',
+      tahunAkademik: '2026/2027',
+      tglMulai: now.toISOString().slice(0, 10),
+      tglAkhir: new Date(now.getTime() + 60 * 864e5).toISOString().slice(0, 10),
+      prodi: 'TK IB Keperawatan',
+      semesterIkut: '1,2,3,4,5,6',
+      aktif: true,
+      locked: false,
+      autoNaikSemester: true,
+      checklist: JSON.parse(JSON.stringify(DEFAULT_CHECKLIST)),
+      createdAt: todayISO()
+    });
+  }
+  const settings = await dbAll('settings');
+  if (!settings.length) {
+    window.__sbJadwalChanged = true;
+    await dbPut('settings', Object.assign({}, DEFAULT_SETTINGS, { id: 'main', __syncJadwal: true }));
+  }
+}
+function sbStartRealtime() {
+  if (!sbEnabled() || _sbChannel) return;
+  const tables = ['profiles','students','exam_periods','checklist_items','exam_schedules',
+    'app_settings','verifications','attendance','document_tokens','print_logs','audit_logs'];
+  let channel = _sb.channel('ceklis-db');
+  tables.forEach(table => {
+    channel = channel.on('postgres_changes',
+      { event: '*', schema: 'public', table },
+      () => {
+        clearTimeout(_sbRealtimeTimer);
+        _sbRealtimeTimer = setTimeout(async () => {
+          try {
+            await reloadAll();
+            const modalOpen = !!document.querySelector('#modal-root .modal-backdrop');
+            const typing = ['INPUT','TEXTAREA','SELECT'].includes((document.activeElement || {}).tagName);
+            const scanning = (typeof _qrScanner !== 'undefined' && _qrScanner) ||
+                             (typeof _attendanceScanner !== 'undefined' && _attendanceScanner);
+            if (!modalOpen && !typing && !scanning) router();
+            sbUpdateBadge();
+          } catch (e) { console.warn('Realtime reload gagal', e); }
+        }, 800);
+      });
+  });
+  _sbChannel = channel.subscribe();
+}
+
+async function login(username, password) {
+  if (!sbEnabled()) return localLogin(username, password);
+  await sbInit();
+  const email = sbEmailForUsername(username);
+  const { data, error } = await _sb.auth.signInWithPassword({ email, password });
+  if (error) {
+    const msg = /invalid login credentials/i.test(error.message)
+      ? 'Username atau password salah.'
+      : (/email not confirmed/i.test(error.message)
+        ? 'Akun belum terkonfirmasi. Matikan konfirmasi email di Supabase Auth atau konfirmasi akun ini di Dashboard.'
+        : error.message);
+    return { ok: false, msg };
+  }
+  _sbSession = data.session;
+  const profile = await sbFetchProfile(data.user.id);
+  if (!profile) {
+    await _sb.auth.signOut();
+    _sbSession = null;
+    return { ok: false, msg: 'Akun Auth ditemukan, tetapi profilnya belum dibuat. Hubungi Super Admin.' };
+  }
+  if (!profile.aktif) {
+    await _sb.auth.signOut();
+    _sbSession = null;
+    return { ok: false, msg: 'Akun dinonaktifkan. Hubungi Super Admin.' };
+  }
+  App.user = profile;
+  await sbEnsureSeed();
+  await reloadAll();
+  App.user = (App.users || []).find(u => u.id === profile.id) || profile;
+  sbStartRealtime();
+  sbUpdateBadge();
+  try { await logAudit('LOGIN', profile.nama + ' (' + profile.role + ') berhasil login', null, null); } catch (e) {}
+  return { ok: true, user: App.user };
+}
+
+async function restoreSession() {
+  if (!sbEnabled()) return localRestoreSession();
+  await sbInit();
+  if (!_sbSession || !_sbSession.user) return false;
+  const profile = await sbFetchProfile(_sbSession.user.id);
+  if (!profile || !profile.aktif) {
+    await _sb.auth.signOut();
+    _sbSession = null;
+    App.user = null;
+    return false;
+  }
+  App.user = profile;
+  sbStartRealtime();
+  sbUpdateBadge();
+  return true;
+}
+
+async function logout() {
+  if (!sbEnabled()) return localLogout();
+  await sbInit();
+  try { await _sb.auth.signOut(); } catch (e) {}
+  _sbSession = null;
+  clearSession();
+  App.user = null;
+  try { await reloadAll(); } catch (e) {}
+  location.hash = '#/';
+  toast('Anda telah keluar.', 'info');
+  sbUpdateBadge();
+  router();
+}
+
+async function seedIfEmpty() {
+  if (!sbEnabled()) return localSeedIfEmpty();
+  await sbInit();
+  sbInstallBadge();
+  sbUpdateBadge();
+}
+
+async function getOrCreateToken(studentId, periodId) {
+  if (!sbEnabled()) return localGetOrCreateToken(studentId, periodId);
+  await sbInit();
+  const existing = App.tokens.find(t => t.studentId === studentId && t.periodId === periodId && !t.revoked);
+  if (existing) return existing;
+  const { data, error } = await _sb.rpc('get_or_create_document_token', {
+    p_student_id: studentId, p_period_id: periodId
+  });
+  if (error) throw sbFriendlyError(error);
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row) throw new Error('Token dokumen tidak dapat dibuat.');
+  const tk = sbFromRow('tokens', row);
+  App.tokens.push(tk);
+  return tk;
+}
+async function sbLoadToken(token) {
+  if (!sbEnabled()) return null;
+  await sbInit();
+  const { data, error } = await _sb.rpc('get_document_token', { p_token: token });
+  if (error) throw sbFriendlyError(error);
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row) return null;
+  const tk = sbFromRow('tokens', row);
+  if (!App.tokens.some(t => t.id === tk.id)) App.tokens.push(tk);
+  return tk;
+}
+
+async function sbMigrateStores(stores) {
+  const summary = { settings:0, periods:0, students:0, verifications:0, attendance:0, tokens:0, prints:0, audit:0, usersSkipped:0, skipped:0 };
+  const settings = stores.settings || [];
+  for (const item of settings) {
+    window.__sbJadwalChanged = true;
+    await dbPut('settings', Object.assign({}, item, { id: 'main', __syncJadwal: true }));
+    summary.settings++;
+  }
+  for (const item of (stores.periods || [])) {
+    await dbPut('periods', item);
+    summary.periods++;
+  }
+  if ((stores.students || []).length) {
+    await dbBulkPut('students', stores.students);
+    summary.students = stores.students.length;
+  }
+  const [studentsNow, periodsNow, settingsNow] = await Promise.all([
+    dbAll('students'), dbAll('periods'), dbAll('settings')
+  ]);
+  const studentIds = new Set(studentsNow.map(s => s.id));
+  const periodIds = new Set(periodsNow.map(p => p.id));
+  const scheduleIds = new Set(((settingsNow[0] || {}).jadwalUjian || []).map(j => j.id));
+
+  const verifications = (stores.verifications || []).filter(v => {
+    const ok = studentIds.has(v.studentId) && periodIds.has(v.periodId);
+    if (!ok) summary.skipped++;
+    return ok;
+  });
+  if (verifications.length) {
+    await dbBulkPut('verifications', verifications);
+    summary.verifications = verifications.length;
+  }
+  const attendance = (stores.attendance || []).filter(a => {
+    const ok = studentIds.has(a.studentId);
+    if (!ok) summary.skipped++;
+    return ok;
+  }).map(a => scheduleIds.has(a.scheduleId) ? a : Object.assign({}, a, { scheduleId: '' }));
+  if (attendance.length) {
+    await dbBulkPut('attendance', attendance);
+    summary.attendance = attendance.length;
+  }
+  const tokens = (stores.tokens || []).filter(t => {
+    const ok = studentIds.has(t.studentId) && periodIds.has(t.periodId);
+    if (!ok) summary.skipped++;
+    return ok;
+  });
+  if (tokens.length) {
+    await dbBulkPut('tokens', tokens);
+    summary.tokens = tokens.length;
+  }
+  if ((stores.prints || []).length) {
+    await dbBulkPut('prints', stores.prints);
+    summary.prints = stores.prints.length;
+  }
+  if ((stores.audit || []).length) {
+    await dbBulkPut('audit', stores.audit);
+    summary.audit = stores.audit.length;
+  }
+  summary.usersSkipped = (stores.users || []).length;
+  await reloadAll();
+  return summary;
+}
+function sbMigrationSummaryText(s) {
+  return 'Migrasi selesai. Pengaturan: ' + s.settings +
+    ', periode: ' + s.periods +
+    ', mahasiswa: ' + s.students +
+    ', verifikasi: ' + s.verifications +
+    ', absensi: ' + s.attendance +
+    ', token: ' + s.tokens +
+    ', riwayat cetak: ' + s.prints +
+    ', audit: ' + s.audit +
+    '. Akun lama tidak dipindahkan (' + s.usersSkipped +
+    ' akun) karena password lama tidak bisa dipindah ke Supabase Auth; buat ulang lewat Akun & Hak Akses.' +
+    (s.skipped ? ' Data yatim dilewati: ' + s.skipped + '.' : '');
+}
+async function sbMigrateLocalData() {
+  if (!sbEnabled()) return toast('Atur koneksi Supabase terlebih dahulu.', 'warn');
+  if (!App.user || !['superadmin', 'baasik'].includes(App.user.role)) {
+    return toast('Migrasi hanya dapat dilakukan Super Admin atau BAASIK.', 'error');
+  }
+  const stores = {};
+  for (const store of STORES) stores[store] = await localDbAll(store);
+  const total = (stores.students || []).length + (stores.periods || []).length +
+    (stores.verifications || []).length + (stores.attendance || []).length;
+  if (!total) {
+    return toast('Tidak ada data lokal di browser ini. Buka aplikasi lama di browser/domain yang sama, atau gunakan Restore JSON dari backup lama.', 'warn', 7000);
+  }
+  confirmDialog('Migrasi Data Lokal ke Supabase',
+    'Ditemukan ' + (stores.students || []).length + ' mahasiswa, ' +
+    (stores.periods || []).length + ' periode, ' +
+    (stores.verifications || []).length + ' verifikasi, dan ' +
+    (stores.attendance || []).length + ' absensi di IndexedDB browser ini. ' +
+    'Data akan digabungkan ke Supabase (upsert berdasarkan ID), data lokal tidak dihapus. Akun lama tidak ikut dipindahkan.',
+    async () => {
+      showLoading('Memigrasi data lokal ke Supabase...');
+      try {
+        const summary = await sbMigrateStores(stores);
+        hideLoading();
+        toast(sbMigrationSummaryText(summary), 'success', 10000);
+        router();
+      } catch (e) {
+        hideLoading();
+        toast('Migrasi gagal: ' + e.message, 'error', 8000);
+      }
+    }, 'Ya, Migrasi');
+}
+
+async function restoreJSON(file) {
+  if (!sbEnabled()) return localRestoreJSON(file);
+  showLoading('Memulihkan data ke Supabase...');
+  try {
+    const dump = JSON.parse(await file.text());
+    if (!dump.stores) throw new Error('Format file tidak valid.');
+    const summary = await sbMigrateStores(dump.stores);
+    hideLoading();
+    toast(sbMigrationSummaryText(summary), 'success', 10000);
+    adminBackup();
+  } catch (e) {
+    hideLoading();
+    toast('Gagal restore: ' + e.message, 'error', 8000);
+  }
+}
+
+/* Reset password akun lain tidak bisa dilakukan dari anon key.
+   Cegat aksi lama agar tidak memberi kesan berhasil palsu. */
+if (typeof actions !== 'undefined' && actions.confirmResetPw) {
+  const localConfirmResetPw = actions.confirmResetPw;
+  actions.confirmResetPw = async (el) => {
+    if (!sbEnabled()) return localConfirmResetPw(el);
+    const u = App.users.find(x => x.id === el.dataset.id);
+    const pw = (document.getElementById('newPwInput') || {}).value || '';
+    if (pw.length < 6) return toast('Password minimal 6 karakter.', 'error');
+    if (u && App.user && u.id === App.user.id) {
+      await sbInit();
+      const { error } = await _sb.auth.updateUser({ password: pw });
+      if (error) return toast('Gagal reset password: ' + error.message, 'error');
+      closeModal();
+      return toast('Password akun Anda berhasil direset.', 'success');
+    }
+    closeModal();
+    toast('Reset password akun lain dilakukan di Dashboard Supabase > Authentication > Users. Anon key di browser memang tidak diberi hak tersebut.', 'warn', 9000);
+  };
+}
+
+sbInstallBadge();
+
 
 /* ================================================================
    31. BOOT
