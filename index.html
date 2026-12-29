@@ -3137,7 +3137,8 @@ function adminSettings() {
         <button type="submit" class="btn btn-primary mt-2"><i data-lucide="save"></i> Simpan Pengaturan</button>
       </form>
     </div>
-    ${settingsExtrasHTML()}`;
+    ${settingsExtrasHTML()}
+    ${supabaseSqlBackupCardHTML()}`;
   document.getElementById('app').innerHTML = adminShell('settings', 'Pengaturan', 'Konfigurasi institusi & dokumen', content);
   if (window.lucide) lucide.createIcons();
 
@@ -3262,6 +3263,212 @@ function adminBackup() {
     </div>`;
   document.getElementById('app').innerHTML = adminShell('backup', 'Backup & Restore', 'Keamanan data lokal', content);
   if (window.lucide) lucide.createIcons();
+}
+
+
+/* ================================================================
+   BACKUP DATA SQL LANGSUNG DARI SUPABASE
+   Mengunduh isi tabel public sebagai INSERT ... ON CONFLICT DO NOTHING.
+   Ini backup DATA aplikasi, bukan pg_dump penuh: schema/policy/trigger,
+   password Auth, dan file Storage tidak ikut. Untuk database baru,
+   jalankan install_full.sql dulu, baru file backup SQL ini.
+   ================================================================ */
+const SB_SQL_BACKUP_TABLES = [
+  'profiles', 'students', 'exam_periods', 'checklist_items',
+  'exam_schedules', 'app_settings', 'verifications', 'attendance',
+  'document_tokens', 'print_logs', 'audit_logs'
+];
+const SB_SQL_BACKUP_ORDER = {
+  profiles: 'id', students: 'id', exam_periods: 'id',
+  checklist_items: 'period_id', exam_schedules: 'id', app_settings: 'id',
+  verifications: 'id', attendance: 'id', document_tokens: 'id',
+  print_logs: 'id', audit_logs: 'id'
+};
+const SB_SQL_JSONB_COLUMNS = new Set(['extra', 'kartu_templates', 'semester_promotion_summary']);
+const SB_SQL_ARRAY_COLUMNS = new Set(['bagian_ids', 'catatan']);
+
+function supabaseSqlBackupCardHTML() {
+  const enabled = typeof sbEnabled === 'function' && sbEnabled();
+  const checklistCount = (App.periods || []).reduce((n, p) => n + ((p.checklist || []).length), 0);
+  const scheduleCount = ((App.settings && App.settings.jadwalUjian) || []).length;
+  const total = (App.users || []).length + (App.students || []).length +
+    (App.periods || []).length + checklistCount + scheduleCount +
+    (App.verifications || []).length + (App.attendance || []).length +
+    (App.tokens || []).length + (App.prints || []).length + (App.audit || []).length + 1;
+  return `
+    <div class="card card-pad mt-3">
+      <div class="stat-icon navy"><i data-lucide="database-backup"></i></div>
+      <h3 style="font-size:.95rem;margin-bottom:.4rem;">Backup Data SQL Supabase</h3>
+      <p class="text-xs text-muted" style="line-height:1.65;margin-bottom:.8rem;">
+        Unduh data terbaru langsung dari tabel Supabase sebagai file <strong>.sql</strong>
+        berisi <span class="mono">INSERT ... ON CONFLICT DO NOTHING</span>.
+        File ini dapat dijalankan di Supabase SQL Editor untuk memulihkan data
+        setelah schema dibuat dengan <span class="mono">install_full.sql</span>.
+        Perkiraan data saat ini sekitar <strong>${total}</strong> baris dari
+        profiles, students, exam_periods, checklist_items, exam_schedules,
+        app_settings, verifications, attendance, document_tokens, print_logs,
+        dan audit_logs.
+      </p>
+      <p class="text-xs text-muted" style="line-height:1.65;margin-bottom:1rem;">
+        Backup ini tidak berisi password Supabase Auth, schema/policy/trigger,
+        atau file Storage. Baris profiles hanya dipulihkan bila user Auth
+        dengan ID yang sama sudah ada. Simpan file backup di tempat aman
+        karena berisi data mahasiswa dan token QR.
+      </p>
+      ${enabled ? '' : '<p class="text-xs" style="line-height:1.6;margin-bottom:1rem;color:#b45309;"><strong>Supabase belum terhubung.</strong> Hubungkan URL dan anon/publishable key melalui badge koneksi terlebih dahulu.</p>'}
+      <button type="button" class="btn btn-primary" data-action="backupSupabaseSQL" ${enabled ? '' : 'disabled'}>
+        <i data-lucide="download"></i> Download Backup SQL Supabase
+      </button>
+    </div>`;
+}
+
+function sqlBackupQuote(value) {
+  return "'" + String(value).replace(/'/g, "''") + "'";
+}
+
+function sqlBackupLiteral(table, column, value) {
+  if (value === null || value === undefined) return 'NULL';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'NULL';
+  if (Array.isArray(value) && SB_SQL_ARRAY_COLUMNS.has(column)) {
+    return 'ARRAY[' + value.map(v => sqlBackupQuote(v)).join(', ') + ']::text[]';
+  }
+  if (SB_SQL_JSONB_COLUMNS.has(column) || typeof value === 'object') {
+    return sqlBackupQuote(JSON.stringify(value)) + '::jsonb';
+  }
+  return sqlBackupQuote(value);
+}
+
+async function sbFetchAllForSqlBackup(table) {
+  const rows = [];
+  const pageSize = 1000;
+  let from = 0;
+  while (true) {
+    let query = _sb.from(table).select('*');
+    const orderColumn = SB_SQL_BACKUP_ORDER[table];
+    if (orderColumn) query = query.order(orderColumn, { ascending: true });
+    if (table === 'checklist_items') query = query.order('bagian_id', { ascending: true });
+    const { data, error } = await query.range(from, from + pageSize - 1);
+    if (error) throw sbFriendlyError(error);
+    rows.push(...(data || []));
+    if (!data || data.length < pageSize) break;
+    from += pageSize;
+  }
+  return rows;
+}
+
+function buildSupabaseSqlBackup(dataByTable) {
+  const exportedAt = new Date().toISOString();
+  const lines = [
+    '-- ============================================================',
+    '-- BACKUP DATA SQL CEKLIS MAHASISWA DARI SUPABASE',
+    '-- Dibuat: ' + exportedAt,
+    '-- Dibuat oleh: ' + String((App.user && (App.user.nama || App.user.username)) || 'admin').replace(/[\r\n]+/g, ' '),
+    '-- Isi: data tabel public sebagai INSERT ... ON CONFLICT DO NOTHING.',
+    '-- Cara restore:',
+    '--   1. Buat schema dulu dengan install_full.sql.',
+    '--   2. Buat user Auth bila profiles ingin dipulihkan.',
+    '--   3. Paste seluruh file ini ke Supabase SQL Editor, lalu Run.',
+    '-- Tidak termasuk: password Auth, schema/policy/trigger, file Storage.',
+    '-- ============================================================',
+    '',
+    'begin;',
+    ''
+  ];
+  let totalRows = 0;
+
+  for (const table of SB_SQL_BACKUP_TABLES) {
+    const rows = dataByTable[table] || [];
+    totalRows += rows.length;
+    lines.push('-- ------------------------------------------------------------');
+    lines.push('-- Tabel public.' + table + ': ' + rows.length + ' baris');
+    lines.push('-- ------------------------------------------------------------');
+    if (!rows.length) {
+      lines.push('-- (kosong)');
+      lines.push('');
+      continue;
+    }
+
+    const columns = [];
+    rows.forEach(row => Object.keys(row || {}).forEach(col => {
+      if (!columns.includes(col)) columns.push(col);
+    }));
+    const columnSql = columns.map(c => '"' + String(c).replace(/"/g, '""') + '"').join(', ');
+
+    for (let i = 0; i < rows.length; i += 100) {
+      const chunk = rows.slice(i, i + 100);
+      const valuesSql = chunk.map(row =>
+        '(' + columns.map(col => sqlBackupLiteral(table, col, row[col])).join(', ') + ')'
+      ).join(',\n  ');
+
+      if (table === 'profiles') {
+        // profiles.id adalah FK ke auth.users. Lewati profil yang user
+        // Auth-nya belum ada agar restore data lain tidak ikut gagal.
+        lines.push('insert into public.profiles (' + columnSql + ')');
+        lines.push('select * from (values');
+        lines.push('  ' + valuesSql);
+        lines.push(') as v(' + columnSql + ')');
+        lines.push('where exists (select 1 from auth.users u where u.id = v.id::uuid)');
+        lines.push('on conflict do nothing;');
+      } else {
+        lines.push('insert into public.' + table + ' (' + columnSql + ') values');
+        lines.push('  ' + valuesSql);
+        lines.push('on conflict do nothing;');
+      }
+      lines.push('');
+    }
+  }
+
+  lines.push('commit;');
+  lines.push('');
+  lines.push('-- Selesai. Total baris dalam backup: ' + totalRows + '.');
+  return { sql: lines.join('\n'), totalRows };
+}
+
+async function backupSupabaseSQL() {
+  if (!App.user || !['superadmin', 'baasik'].includes(App.user.role)) {
+    return toast('Hanya Super Admin/BAASIK yang dapat membuat backup SQL Supabase.', 'error');
+  }
+  if (!sbEnabled()) {
+    return toast('Supabase belum terhubung. Isi URL dan anon/publishable key melalui badge koneksi.', 'error', 7000);
+  }
+
+  showLoading('Mengambil data terbaru dari Supabase...');
+  try {
+    await sbInit();
+    if (!_sbSession) throw new Error('Sesi login Supabase tidak ditemukan. Logout lalu login kembali.');
+
+    const entries = await Promise.all(SB_SQL_BACKUP_TABLES.map(async table => {
+      const rows = await sbFetchAllForSqlBackup(table);
+      return [table, rows];
+    }));
+    const dataByTable = Object.fromEntries(entries);
+    const built = buildSupabaseSqlBackup(dataByTable);
+    const blob = new Blob([built.sql], { type: 'application/sql;charset=utf-8' });
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    const fileName = 'BACKUP_SQL_SUPABASE_' + stamp + '.sql';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+
+    try {
+      await logAudit('BACKUP_SQL_SUPABASE',
+        'Backup SQL Supabase diunduh: ' + fileName + ' (' + built.totalRows + ' baris)');
+    } catch (auditError) {
+      console.warn('Audit backup SQL gagal dicatat:', auditError);
+    }
+
+    hideLoading();
+    toast('Backup SQL berhasil diunduh: ' + built.totalRows + ' baris.', 'success', 7000);
+  } catch (e) {
+    hideLoading();
+    console.error(e);
+    toast('Gagal backup SQL Supabase: ' + e.message, 'error', 9000);
+  }
 }
 
 async function backupJSON() {
@@ -6771,6 +6978,7 @@ const actions = {
 
   // Backup
   backupJSON: () => backupJSON(),
+  backupSupabaseSQL: () => backupSupabaseSQL(),
   restoreJSON: () => pickFile('.json', restoreJSON),
 
   // Verifier
