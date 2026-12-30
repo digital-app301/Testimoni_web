@@ -977,6 +977,109 @@ function statusBadge(st) {
   return `<span class="badge badge-red"><i data-lucide="x-circle" style="width:12px;height:12px"></i>BELUM</span>`;
 }
 
+
+/* ================================================================
+   KELAYAKAN UJIAN BERDASARKAN VERIFIKASI
+   Mahasiswa hanya boleh absensi/ujian bila SELURUH bagian checklist
+   pada periode aktif sudah terverifikasi dan tidak dibatalkan.
+   ================================================================ */
+function examEligibility(student, period) {
+  const activePeriod = period || (App.periods || []).find(p => p.aktif) || null;
+  if (!student) {
+    return { eligible: false, period: activePeriod, total: 0, done: 0, pct: 0, missing: [], reason: 'Mahasiswa tidak ditemukan.' };
+  }
+  if (!activePeriod) {
+    return { eligible: false, period: null, total: 0, done: 0, pct: 0, missing: [], reason: 'Periode ujian aktif belum diatur.' };
+  }
+  const list = Array.isArray(activePeriod.checklist) ? activePeriod.checklist : [];
+  if (!list.length) {
+    return { eligible: false, period: activePeriod, total: 0, done: 0, pct: 0, missing: [], reason: 'Checklist verifikasi pada periode aktif belum diatur.' };
+  }
+  const map = {};
+  verificationsOf(student.id, activePeriod.id).forEach(v => { map[v.bagianId] = v; });
+  const missing = list.filter(b => !map[b.id]).map(b => ({
+    id: b.id,
+    nama: b.nama || b.id,
+    pj: b.pj || '',
+    jabatan: b.jabatan || ''
+  }));
+  const total = list.length;
+  const done = total - missing.length;
+  return {
+    eligible: missing.length === 0,
+    period: activePeriod,
+    list,
+    map,
+    total,
+    done,
+    pct: total ? Math.round((done / total) * 100) : 0,
+    missing,
+    reason: ''
+  };
+}
+
+function examEligibilityMissingText(eligibility) {
+  return (eligibility.missing || []).map((b, i) =>
+    `${i + 1}. ${b.nama}${b.pj ? ' (PJ: ' + b.pj + ')' : ''}`
+  ).join('; ');
+}
+
+function examEligibilityMessage(student, eligibility) {
+  const identity = student ? `${student.nama} (${student.nim})` : 'Mahasiswa';
+  if (eligibility.eligible) {
+    return `${identity} boleh mengikuti ujian. Verifikasi lengkap ${eligibility.done}/${eligibility.total}.`;
+  }
+  if (eligibility.reason) {
+    return `${identity} belum boleh mengikuti ujian. ${eligibility.reason}`;
+  }
+  return `${identity} belum boleh mengikuti ujian/absensi. Verifikasi baru ${eligibility.done}/${eligibility.total}. ` +
+    `Belum selesai: ${examEligibilityMissingText(eligibility)}. ` +
+    'Selesaikan verifikasi tersebut terlebih dahulu, lalu scan/input NIM kembali.';
+}
+
+function examEligibilityHTML(student, eligibility) {
+  if (eligibility.eligible) {
+    return `<strong>Boleh mengikuti ujian.</strong><br>${esc(student.nama)} (${esc(student.nim)}) • Verifikasi lengkap ${eligibility.done}/${eligibility.total}.`;
+  }
+  if (eligibility.reason) {
+    return `<strong>Belum boleh mengikuti ujian.</strong><br>${esc(student.nama)} (${esc(student.nim)})<br>${esc(eligibility.reason)}`;
+  }
+  return `<strong>Belum boleh mengikuti ujian/absensi.</strong><br>` +
+    `${esc(student.nama)} (${esc(student.nim)}) • Verifikasi baru ${eligibility.done}/${eligibility.total} (${eligibility.pct}%).<br>` +
+    `<span><strong>Belum selesai:</strong></span>` +
+    `<ol style="margin:.35rem 0 .35rem 1.15rem;padding:0;">${eligibility.missing.map(b =>
+      `<li>${esc(b.nama)}${b.pj ? ` <span class="text-muted">— PJ: ${esc(b.pj)}${b.jabatan ? ' (' + esc(b.jabatan) + ')' : ''}</span>` : ''}</li>`
+    ).join('')}</ol>` +
+    `<span>Selesaikan verifikasi di atas terlebih dahulu, lalu scan/input NIM kembali.</span>`;
+}
+
+function examEligibilityCellHTML(eligibility) {
+  if (eligibility.eligible) {
+    return `<span class="badge badge-green">Boleh Ujian</span><div class="text-muted" style="font-size:.75rem;margin-top:.25rem;">Verifikasi lengkap ${eligibility.done}/${eligibility.total}</div>`;
+  }
+  if (eligibility.reason) {
+    return `<span class="badge badge-red">Belum Boleh Ujian</span><div style="font-size:.75rem;margin-top:.25rem;line-height:1.45;">${esc(eligibility.reason)}</div>`;
+  }
+  return `<span class="badge badge-red">Belum Boleh Ujian</span>` +
+    `<div class="text-muted" style="font-size:.75rem;margin-top:.25rem;">Verifikasi ${eligibility.done}/${eligibility.total}</div>` +
+    `<div style="font-size:.75rem;margin-top:.2rem;line-height:1.45;"><strong>Belum selesai:</strong> ${esc(eligibility.missing.map(b => b.nama).join('; '))}</div>`;
+}
+
+async function refreshExamEligibilityData(student) {
+  try {
+    const [students, periods, verifications, attendance] = await Promise.all([
+      dbAll('students'), dbAll('periods'), dbAll('verifications'), dbAll('attendance')
+    ]);
+    if (Array.isArray(students)) App.students = students;
+    if (Array.isArray(periods)) App.periods = periods;
+    if (Array.isArray(verifications)) App.verifications = verifications;
+    if (Array.isArray(attendance)) App.attendance = attendance;
+  } catch (e) {
+    console.warn('Refresh data kelayakan ujian gagal, memakai data terakhir:', e);
+  }
+  return student ? (App.students.find(s => s.id === student.id) || student) : null;
+}
+
 function paginateItems(list, key, perPage = 10) {
   const total = list.length;
   const totalPages = Math.max(1, Math.ceil(total / perPage));
@@ -1290,11 +1393,11 @@ function absensiPageHTML(ctx) {
   const steps = [
     ['1', 'Siapkan Kartu Ujian', 'Pastikan QR barcode pada kartu ujian atau lembar checklist Anda terbaca dengan jelas.'],
     ['2', 'Scan, Upload, atau Ketik NIM', 'Klik Mulai Scan lalu arahkan kamera ke QR barcode. Bila kamera tidak tersedia, gunakan Upload Gambar QR atau ketik NIM.'],
-    ['3', 'Pastikan Tercatat', 'Nama dan jam hadir Anda tampil pada daftar Absensi Terakhir. Scan ulang akan ditolak dan menampilkan jam absen sebelumnya.']
+    ['3', 'Pastikan Verifikasi Lengkap', 'Absensi hanya diterima bila seluruh bagian checklist periode aktif sudah terverifikasi. Bila belum lengkap, sistem menolak absensi dan menampilkan bagian yang belum selesai beserta penanggung jawabnya.']
   ];
   return `
   ${publicPageHeadHTML('Absensi', 'Absensi Barcode Ujian',
-    'Absensi mengikuti jadwal ujian pada tanggal hari ini. Pilih jadwal yang sesuai, lalu scan QR barcode mahasiswa.',
+    'Absensi mengikuti jadwal ujian pada tanggal hari ini. Hanya mahasiswa yang seluruh verifikasinya lengkap yang dapat absensi dan mengikuti ujian.',
     `<span class="badge ${todayCount ? 'badge-green' : 'badge-gray'}"><i data-lucide="calendar-days" style="width:13px;height:13px"></i> ${todayCount ? todayCount + ' jadwal hari ini' : 'Tidak ada jadwal hari ini'}</span>`)}
   <section class="section" id="attendanceSection">${attendanceLandingHTML()}</section>
   <section class="section">
@@ -5987,13 +6090,28 @@ function resolveStudentFromScan(text) {
   return App.students.find(s => String(s.id) === raw || normalizeKey(s.nim) === normalizeKey(raw)) || null;
 }
 async function recordAttendance(student, schedule, method = 'barcode') {
+  student = await refreshExamEligibilityData(student);
   if (!student) return { ok: false, type: 'error', msg: 'Mahasiswa tidak ditemukan dari barcode/QR/NIM tersebut.' };
   if (!schedule) return { ok: false, type: 'error', msg: 'Tidak ada jadwal ujian yang dipilih untuk absensi.' };
   if (!scheduleMatchesStudent(schedule, student)) {
     return { ok: false, type: 'error', msg: `${student.nama} (${student.nim}) tidak termasuk scope jadwal ini (${scheduleScopeText(schedule)}).` };
   }
+
+  const eligibility = examEligibility(student);
+  if (!eligibility.eligible) {
+    const msg = examEligibilityMessage(student, eligibility);
+    try { await logAudit('ABSENSI', 'DITOLAK: ' + msg); } catch (e) {}
+    return {
+      ok: false,
+      type: 'error',
+      msg,
+      html: examEligibilityHTML(student, eligibility),
+      eligibility
+    };
+  }
+
   const existing = App.attendance.find(a => a.studentId === student.id && a.scheduleId === schedule.id);
-  if (existing) return { ok: false, type: 'warn', msg: `${student.nama} (${student.nim}) sudah absen pukul ${fmtTime(existing.waktu)}.`, record: existing };
+  if (existing) return { ok: false, type: 'warn', msg: `${student.nama} (${student.nim}) sudah absen pukul ${fmtTime(existing.waktu)}.`, record: existing, eligibility };
   const pengawas = pengawasForSchedule(schedule);
   const rec = {
     id: uid(), studentId: student.id, nim: student.nim, nama: student.nama, prodi: student.prodi,
@@ -6002,11 +6120,16 @@ async function recordAttendance(student, schedule, method = 'barcode') {
     pengawasId: (pengawas && pengawas.id) || schedule.pengawasId || '',
     pengawasNama: (pengawas && pengawas.nama) || schedule.pengawasNama || ''
   };
-  await dbPut('attendance', rec);
+  try {
+    await dbPut('attendance', rec);
+  } catch (e) {
+    return { ok: false, type: 'error', msg: 'Absensi gagal dicatat: ' + ((e && e.message) || e), eligibility };
+  }
   App.attendance.push(rec);
   try { await logAudit('ABSENSI', `${student.nama} (${student.nim}) absen ${schedule.kegiatan || 'ujian'} via ${method}`); } catch (e) {}
-  return { ok: true, type: 'success', msg: `Absensi berhasil: ${student.nama} (${student.nim}) • ${student.prodi} • Kelas ${student.kelas || '-'} • Semester ${student.semester} • ${fmtTime(rec.waktu)}.`, record: rec };
+  return { ok: true, type: 'success', msg: `Absensi berhasil: ${student.nama} (${student.nim}) • ${student.prodi} • Kelas ${student.kelas || '-'} • Semester ${student.semester} • Verifikasi lengkap ${eligibility.done}/${eligibility.total} • ${fmtTime(rec.waktu)}.`, record: rec, eligibility };
 }
+
 function attendanceRecentHTML(schedule) {
   if (!schedule) return '<p class="text-muted" style="font-size:.82rem;">Belum ada jadwal hari ini.</p>';
   const records = attendanceRecordsFor(schedule.id, schedule.tanggal).slice(-8).reverse();
@@ -6024,6 +6147,8 @@ function attendanceLandingHTML() {
   const records = schedule ? attendanceRecordsFor(schedule.id, today) : [];
   const presentIds = new Set(records.map(r => r.studentId));
   const present = eligible.filter(st => presentIds.has(st.id)).length;
+  const allowedCount = eligible.filter(st => examEligibility(st).eligible).length;
+  const incompleteCount = Math.max(0, eligible.length - allowedCount);
   const pengawas = schedule ? pengawasForSchedule(schedule) : null;
   return `
   <div style="text-align:center;margin-bottom:1.25rem;">
@@ -6042,8 +6167,11 @@ function attendanceLandingHTML() {
         ${esc(fmtTanggalKey(schedule.tanggal))} • ${esc(schedule.jam || '-')} • ${esc(schedule.ruang || '-')}<br>
         Scope: ${esc(scheduleScopeText(schedule))}<br>Pengawas: ${esc((pengawas && pengawas.nama) || schedule.pengawasNama || '-')}</div></div>
     </div>
-    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:1rem;margin:1rem 0;">
+    <div class="attendance-result warn" style="margin-top:1rem;"><strong>Syarat absensi/ujian:</strong> seluruh bagian verifikasi pada periode aktif harus lengkap. Mahasiswa yang belum lengkap akan ditolak dan ditampilkan keterangan bagian yang belum selesai.</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1rem;margin:1rem 0;">
       <div class="card card-pad"><span class="text-muted">Wajib Absen</span><strong id="attStatEligible" style="display:block;font-size:1.6rem;">${eligible.length}</strong></div>
+      <div class="card card-pad"><span class="text-muted">Boleh Ujian</span><strong id="attStatAllowed" style="display:block;font-size:1.6rem;color:var(--green);">${allowedCount}</strong></div>
+      <div class="card card-pad"><span class="text-muted">Belum Lengkap</span><strong id="attStatIncomplete" style="display:block;font-size:1.6rem;color:#dc2626;">${incompleteCount}</strong></div>
       <div class="card card-pad"><span class="text-muted">Sudah Hadir</span><strong id="attStatPresent" style="display:block;font-size:1.6rem;color:var(--green);">${present}</strong></div>
       <div class="card card-pad"><span class="text-muted">Belum Hadir</span><strong id="attStatAbsent" style="display:block;font-size:1.6rem;color:var(--amber);">${Math.max(0, eligible.length - present)}</strong></div>
     </div>
@@ -6081,9 +6209,9 @@ function bindLandingAttendance() {
   const manual = document.getElementById('attendanceManualInput');
   if (manual) manual.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitManualAttendance(); } });
 }
-function setAttendanceResult(type, msg) {
+function setAttendanceResult(type, msg, html) {
   const el = document.getElementById('attendanceResult');
-  if (el) { el.className = 'attendance-result mt-3 ' + type; el.textContent = msg; }
+  if (el) { el.className = 'attendance-result mt-3 ' + type; el.innerHTML = html || esc(msg); }
 }
 function updateAttendanceLandingStats() {
   const schedule = scheduleById(App.ui.attendanceScheduleId);
@@ -6091,8 +6219,13 @@ function updateAttendanceLandingStats() {
   const eligible = eligibleStudentsForSchedule(schedule);
   const presentIds = new Set(attendanceRecordsFor(schedule.id, schedule.tanggal).map(r => r.studentId));
   const present = eligible.filter(st => presentIds.has(st.id)).length;
+  const allowedCount = eligible.filter(st => examEligibility(st).eligible).length;
   const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-  set('attStatEligible', eligible.length); set('attStatPresent', present); set('attStatAbsent', Math.max(0, eligible.length - present));
+  set('attStatEligible', eligible.length);
+  set('attStatAllowed', allowedCount);
+  set('attStatIncomplete', Math.max(0, eligible.length - allowedCount));
+  set('attStatPresent', present);
+  set('attStatAbsent', Math.max(0, eligible.length - present));
   const recent = document.getElementById('attendanceRecent');
   if (recent) recent.innerHTML = attendanceRecentHTML(schedule);
 }
@@ -6100,8 +6233,8 @@ async function processAttendanceText(text, method = 'barcode') {
   const schedule = scheduleById(App.ui.attendanceScheduleId) || schedulesOnDate(dateKey(new Date()))[0] || null;
   const student = resolveStudentFromScan(text);
   const result = await recordAttendance(student, schedule, method);
-  setAttendanceResult(result.type, result.msg);
-  toast(result.msg, result.ok ? 'success' : (result.type === 'warn' ? 'info' : 'error'));
+  setAttendanceResult(result.type, result.msg, result.html);
+  toast(result.msg, result.ok ? 'success' : (result.type === 'warn' ? 'info' : 'error'), result.ok ? 3200 : 9000);
   updateAttendanceLandingStats();
   return result;
 }
@@ -6180,26 +6313,35 @@ function buildAttendanceData() {
   records.forEach(r => { if (!map[r.studentId]) map[r.studentId] = r; });
   let rows = eligible.map(st => ({
     st, record: map[st.id] || null,
+    eligibility: examEligibility(st),
     group: ui.attGroup === 'prodi' ? (st.prodi || '-') : 'Kelas ' + (st.kelas || '-')
   }));
   const q = String(ui.attSearch || '').toLowerCase();
-  rows = rows.filter(({ st, record }) =>
+  rows = rows.filter(({ st, record, eligibility }) =>
     (!ui.attProdi || st.prodi === ui.attProdi) &&
     (!ui.attKelas || st.kelas === ui.attKelas) &&
     (!ui.attSemester || String(st.semester) === String(ui.attSemester)) &&
-    (ui.attStatus === 'all' || (ui.attStatus === 'hadir' ? !!record : !record)) &&
-    (!q || [st.nama, st.nim, st.prodi, st.kelas].join(' ').toLowerCase().includes(q)));
+    (ui.attStatus === 'all' ||
+      (ui.attStatus === 'hadir' ? !!record :
+       ui.attStatus === 'belum' ? !record :
+       ui.attStatus === 'lengkap' ? eligibility.eligible :
+       ui.attStatus === 'belum-lengkap' ? !eligibility.eligible : true)) &&
+    (!q || [st.nama, st.nim, st.prodi, st.kelas,
+      eligibility.missing.map(b => b.nama).join(' ')].join(' ').toLowerCase().includes(q)));
   rows.sort((a, b) => a.group.localeCompare(b.group) ||
     String(a.st.prodi || '').localeCompare(String(b.st.prodi || '')) ||
     String(a.st.kelas || '').localeCompare(String(b.st.kelas || '')) ||
     String(a.st.nama || '').localeCompare(String(b.st.nama || '')));
   const present = rows.filter(r => r.record).length;
+  const allowed = rows.filter(r => r.eligibility.eligible).length;
   const groups = {};
   rows.forEach(r => {
-    groups[r.group] = groups[r.group] || { total: 0, present: 0 };
-    groups[r.group].total++; if (r.record) groups[r.group].present++;
+    groups[r.group] = groups[r.group] || { total: 0, present: 0, allowed: 0, incomplete: 0 };
+    groups[r.group].total++;
+    if (r.record) groups[r.group].present++;
+    if (r.eligibility.eligible) groups[r.group].allowed++; else groups[r.group].incomplete++;
   });
-  return { date: ui.attDate, schedules, selected, rows, present, absent: rows.length - present, groups };
+  return { date: ui.attDate, schedules, selected, rows, present, absent: rows.length - present, allowed, incomplete: rows.length - allowed, groups };
 }
 function adminAttendance() {
   const ui = App.ui;
@@ -6208,17 +6350,23 @@ function adminAttendance() {
   const prodiOptions = [...new Set(App.students.map(s => s.prodi).filter(Boolean))].sort();
   const kelasOptions = [...new Set(App.students.map(s => s.kelas).filter(Boolean))].sort();
   let lastGroup = '';
-  const bodyRows = pg.items.map(({ st, record, group }) => {
-    const header = group !== lastGroup ? `<tr class="group-row"><td colspan="9">${esc(ui.attGroup === 'prodi' ? 'Program Studi: ' : '')}${esc(group)} • ${data.groups[group] ? data.groups[group].present : 0}/${data.groups[group] ? data.groups[group].total : 0} hadir</td></tr>` : '';
+  const bodyRows = pg.items.map(({ st, record, group, eligibility }) => {
+    const header = group !== lastGroup ? `<tr class="group-row"><td colspan="10">${esc(ui.attGroup === 'prodi' ? 'Program Studi: ' : '')}${esc(group)} • ${data.groups[group] ? data.groups[group].present : 0}/${data.groups[group] ? data.groups[group].total : 0} hadir • ${data.groups[group] ? data.groups[group].allowed : 0} boleh ujian • ${data.groups[group] ? data.groups[group].incomplete : 0} belum lengkap</td></tr>` : '';
     lastGroup = group;
+    const actionButton = record
+      ? `<button class="btn btn-danger btn-xs" data-action="attendanceToggle" data-id="${esc(st.id)}">Batalkan</button>`
+      : eligibility.eligible
+        ? `<button class="btn btn-primary btn-xs" data-action="attendanceToggle" data-id="${esc(st.id)}">Tandai Hadir</button>`
+        : `<button class="btn btn-ghost btn-xs" disabled title="${esc(examEligibilityMessage(st, eligibility))}">Belum Lengkap</button>`;
     return header + `<tr>
       <td><strong>${esc(st.nama)}</strong><div class="text-muted" style="font-size:.75rem;">${esc(st.nim)}</div></td>
       <td>${esc(st.prodi || '-')}</td><td>${esc(st.kelas || '-')}</td><td>${esc(st.semester || '-')}</td>
       <td>${record ? '<span class="badge badge-green">Hadir</span>' : '<span class="badge badge-yellow">Belum</span>'}</td>
+      <td style="min-width:220px;">${examEligibilityCellHTML(eligibility)}</td>
       <td>${record ? esc(fmtTime(record.waktu)) : '-'}</td>
       <td>${esc((record && record.method) || '-')}</td>
       <td>${esc((record && record.kegiatan) || (data.selected && data.selected.kegiatan) || '-')}</td>
-      <td><button class="btn ${record ? 'btn-danger' : 'btn-primary'} btn-xs" data-action="attendanceToggle" data-id="${esc(st.id)}">${record ? 'Batalkan' : 'Tandai Hadir'}</button></td>
+      <td>${actionButton}</td>
     </tr>`;
   }).join('');
   const content = `
@@ -6227,8 +6375,10 @@ function adminAttendance() {
     <button class="btn btn-primary btn-sm" data-action="attendancePrint"><i data-lucide="printer"></i> Cetak PDF Absensi</button>
   </div>
   ${data.schedules.length ? '' : `<div class="attendance-result warn" style="margin-bottom:1rem;"><strong>Tidak ada jadwal ujian pada ${esc(fmtTanggalKey(data.date))}.</strong> Daftar menampilkan mahasiswa aktif; tambahkan jadwal di Pengaturan agar scope absensi otomatis per prodi/kelas/semester.</div>`}
-  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:1rem;margin-bottom:1rem;">
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1rem;margin-bottom:1rem;">
     <div class="card card-pad"><span class="text-muted">Total Terfilter</span><strong style="display:block;font-size:1.6rem;">${data.rows.length}</strong></div>
+    <div class="card card-pad"><span class="text-muted">Boleh Ujian</span><strong style="display:block;font-size:1.6rem;color:var(--green);">${data.allowed}</strong></div>
+    <div class="card card-pad"><span class="text-muted">Belum Lengkap</span><strong style="display:block;font-size:1.6rem;color:#dc2626;">${data.incomplete}</strong></div>
     <div class="card card-pad"><span class="text-muted">Hadir</span><strong style="display:block;font-size:1.6rem;color:var(--green);">${data.present}</strong></div>
     <div class="card card-pad"><span class="text-muted">Belum Hadir</span><strong style="display:block;font-size:1.6rem;color:var(--amber);">${data.absent}</strong></div>
   </div>
@@ -6252,13 +6402,15 @@ function adminAttendance() {
         <option value="all" ${ui.attStatus === 'all' ? 'selected' : ''}>Semua status</option>
         <option value="hadir" ${ui.attStatus === 'hadir' ? 'selected' : ''}>Hadir</option>
         <option value="belum" ${ui.attStatus === 'belum' ? 'selected' : ''}>Belum hadir</option>
+        <option value="lengkap" ${ui.attStatus === 'lengkap' ? 'selected' : ''}>Verifikasi lengkap / boleh ujian</option>
+        <option value="belum-lengkap" ${ui.attStatus === 'belum-lengkap' ? 'selected' : ''}>Belum lengkap / belum boleh ujian</option>
       </select>
       <select id="attPengawasSelect" class="select" style="max-width:280px;"><option value="">Pengawas tanda tangan: otomatis</option>${pengawasOptionsHTML(ui.attPengawasId)}</select>
       <input id="attSearchInput" class="input" style="max-width:260px;" placeholder="Cari NIM / nama..." value="${esc(ui.attSearch || '')}">
     </div>
     <div class="table-wrap"><table>
-      <thead><tr><th>Mahasiswa</th><th>Prodi</th><th>Kelas</th><th>Smt</th><th>Status</th><th>Waktu</th><th>Metode</th><th>Kegiatan</th><th>Aksi</th></tr></thead>
-      <tbody>${bodyRows || '<tr><td colspan="9" class="text-muted">Tidak ada mahasiswa sesuai filter.</td></tr>'}</tbody>
+      <thead><tr><th>Mahasiswa</th><th>Prodi</th><th>Kelas</th><th>Smt</th><th>Status</th><th>Kelayakan Ujian / Keterangan Belum Selesai</th><th>Waktu</th><th>Metode</th><th>Kegiatan</th><th>Aksi</th></tr></thead>
+      <tbody>${bodyRows || '<tr><td colspan="10" class="text-muted">Tidak ada mahasiswa sesuai filter.</td></tr>'}</tbody>
     </table></div>
     ${paginationHTML('attPage', pg, 'mahasiswa')}
   </div>`;
@@ -6304,16 +6456,20 @@ async function toggleAttendance(studentId) {
     const schedule = data.selected || data.schedules.find(j => scheduleMatchesStudent(j, student)) ||
       { id: 'manual-' + data.date, tanggal: data.date, kegiatan: 'Absensi Ujian', prodi: '', kelas: '', semester: '' };
     const result = await recordAttendance(student, schedule, 'manual-admin');
-    toast(result.msg, result.ok ? 'success' : 'error');
+    toast(result.msg, result.ok ? 'success' : 'error', result.ok ? 3200 : 9000);
   }
   adminAttendance();
 }
 function exportAttendanceXLSX() {
   const data = buildAttendanceData();
   if (!window.XLSX) { toast('Library Excel belum termuat.', 'error'); return; }
-  const rows = data.rows.map(({ st, record, group }, i) => ({
+  const rows = data.rows.map(({ st, record, group, eligibility }, i) => ({
     No: i + 1, Kelompok: group, NIM: st.nim, Nama: st.nama, Prodi: st.prodi, Kelas: st.kelas,
     Semester: st.semester, Status: record ? 'Hadir' : 'Belum Hadir',
+    'Kelayakan Ujian': eligibility.eligible ? 'Boleh Ujian' : 'Belum Boleh Ujian',
+    Verifikasi: eligibility.total ? `${eligibility.done}/${eligibility.total}` : '-',
+    'Keterangan Belum Selesai': eligibility.eligible ? '' :
+      (eligibility.reason || eligibility.missing.map(b => b.nama + (b.pj ? ' (PJ: ' + b.pj + ')' : '')).join('; ')),
     Waktu: record ? fmtDateTime(record.waktu) : '', Metode: (record && record.method) || '',
     Kegiatan: (record && record.kegiatan) || (data.selected && data.selected.kegiatan) || '',
     Pengawas: (record && record.pengawasNama) || ''
@@ -6357,11 +6513,12 @@ async function generateAttendancePDF() {
       : (data.schedules.length ? data.schedules.map(j => `${j.kegiatan || 'Ujian'} (${scheduleScopeText(j)})`).join('; ') : 'Semua mahasiswa aktif');
     doc.text(`Tanggal: ${fmtTanggalKey(data.date)}`, margin, y); y += 4.5;
     doc.splitTextToSize('Jadwal: ' + scheduleText, contentW).forEach(line => { doc.text(line, margin, y); y += 4.5; });
-    doc.text(`Total: ${data.rows.length} • Hadir: ${data.present} • Belum hadir: ${data.absent}`, margin, y); y += 7;
+    doc.text(`Total: ${data.rows.length} • Boleh ujian: ${data.allowed} • Belum lengkap: ${data.incomplete} • Hadir: ${data.present} • Belum hadir: ${data.absent}`, margin, y); y += 7;
     const cols = [
-      { label: 'No', w: 8 }, { label: 'NIM', w: 24 }, { label: 'Nama', w: 44 },
-      { label: 'Prodi', w: 34 }, { label: 'Kelas', w: 13 }, { label: 'Smt', w: 11 },
-      { label: 'Status', w: 17 }, { label: 'Waktu', w: 20 }, { label: 'Paraf', w: 15 }
+      { label: 'No', w: 7 }, { label: 'NIM', w: 22 }, { label: 'Nama', w: 35 },
+      { label: 'Prodi', w: 27 }, { label: 'Kelas', w: 11 }, { label: 'Smt', w: 9 },
+      { label: 'Status', w: 15 }, { label: 'Waktu', w: 17 },
+      { label: 'Keterangan', w: 28 }, { label: 'Paraf', w: 15 }
     ];
     const drawHeader = () => {
       doc.setFillColor(15, 45, 92); doc.setTextColor(255, 255, 255);
@@ -6382,13 +6539,18 @@ async function generateAttendancePDF() {
         doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5);
       }
       const st = row.st;
+      const eligibility = row.eligibility || examEligibility(st);
+      const keterangan = eligibility.eligible
+        ? `Lengkap ${eligibility.done}/${eligibility.total}`
+        : (eligibility.reason || ('Belum: ' + eligibility.missing.map(b => b.nama).join('; ')));
       const nameLines = doc.splitTextToSize(st.nama || '-', cols[2].w - 3).slice(0, 2);
       const prodiLines = doc.splitTextToSize(st.prodi || '-', cols[3].w - 3).slice(0, 2);
-      const rowH = Math.max(7, Math.max(nameLines.length, prodiLines.length) * 3.4 + 3);
+      const keteranganLines = doc.splitTextToSize(keterangan, cols[8].w - 3).slice(0, 5);
+      const rowH = Math.max(7, Math.max(nameLines.length, prodiLines.length, keteranganLines.length) * 3.4 + 3);
       if (y + rowH > pageH - 18) { doc.addPage(); y = 14; drawHeader(); }
       no++;
       const values = [String(no), st.nim || '-', nameLines, prodiLines, st.kelas || '-', String(st.semester || '-'),
-        row.record ? 'Hadir' : 'Belum', row.record ? fmtTime(row.record.waktu) : '-', ''];
+        row.record ? 'Hadir' : 'Belum', row.record ? fmtTime(row.record.waktu) : '-', keteranganLines, ''];
       let x = margin;
       doc.setDrawColor(203, 213, 225); doc.setLineWidth(0.2);
       cols.forEach((c, i) => {
@@ -7920,7 +8082,10 @@ async function sbMigrateStores(stores) {
     const ok = studentIds.has(a.studentId);
     if (!ok) summary.skipped++;
     return ok;
-  }).map(a => scheduleIds.has(a.scheduleId) ? a : Object.assign({}, a, { scheduleId: '' }));
+  }).map(a => Object.assign({}, a, {
+    scheduleId: scheduleIds.has(a.scheduleId) ? a.scheduleId : '',
+    __restoreHistoricalAttendance: true
+  }));
   if (attendance.length) {
     await dbBulkPut('attendance', attendance);
     summary.attendance = attendance.length;
